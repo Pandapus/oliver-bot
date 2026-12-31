@@ -3,6 +3,7 @@ import threading
 
 import pytest
 from PySide6.QtCore import QObject, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QPalette
 
 from oliver import session_store
 from oliver.connection_test import FAILED, PASSED, WAITING, MainWindow
@@ -155,3 +156,17 @@ def test_login_window_stays_on_its_site(app):
     assert not page.acceptNavigationRequest(QUrl("https://example.com/"), None, True)
     window.reject()
     assert tokens == []
+
+
+def test_colours_follow_the_system_theme(app, link):
+    window = MainWindow(link, FakeStore(TOKEN))
+    original = app.palette()
+    try:
+        app.setPalette(QPalette(QColor("#f0f0f0")))
+        app.processEvents()
+        assert "#276749" in window._check_labels["login"].styleSheet()
+        app.setPalette(QPalette(QColor("#202020")))
+        app.processEvents()
+        assert "#68d391" in window._check_labels["login"].styleSheet()
+    finally:
+        app.setPalette(original)

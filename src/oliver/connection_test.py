@@ -9,8 +9,8 @@ from importlib.metadata import version
 # Qt's web engine has to be imported before the application object is created.
 from .login_window import LoginWindow
 
-from PySide6.QtCore import Qt, QTime
-from PySide6.QtGui import QFont
+from PySide6.QtCore import QEvent, Qt, QTime
+from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -44,11 +44,17 @@ STATE_TEXT = {
     State.ERROR: "Stopped because of a problem",
 }
 STATE_COLOUR = {
-    State.CONNECTING: "#b7791f",
-    State.ONLINE: "#2f855a",
-    State.RECONNECTING: "#b7791f",
-    State.REJECTED: "#c53030",
-    State.ERROR: "#c53030",
+    State.CONNECTING: "amber",
+    State.ONLINE: "green",
+    State.RECONNECTING: "amber",
+    State.REJECTED: "red",
+    State.ERROR: "red",
+}
+# Readable on a light window, then on a dark one.
+COLOURS = {
+    "green": ("#276749", "#68d391"),
+    "amber": ("#975a16", "#f6ad55"),
+    "red": ("#c53030", "#fc8181"),
 }
 KIND_TEXT = {
     Kind.DM: "Direct message",
@@ -71,11 +77,13 @@ WAITING, PASSED, FAILED = "Waiting", "Passed", "Failed"
 
 class MainWindow(QWidget):
     def __init__(self, link: DiscordLink, store=session_store) -> None:
+        self._ready = False
         super().__init__()
         self._link = link
         self._store = store
         self._token: str | None = None
         self._state = State.STOPPED
+        self._detail = ""
         self._results = dict.fromkeys(CHECKS, WAITING)
         self._notes: list[str] = []
         self._build()
@@ -84,6 +92,12 @@ class MainWindow(QWidget):
         link.reply_finished.connect(self._on_reply)
         self._load_saved_login()
         self._refresh()
+        self._ready = True
+
+    def changeEvent(self, event) -> None:
+        if event.type() == QEvent.Type.PaletteChange and self._ready:
+            self._refresh()  # The system switched between light and dark.
+        super().changeEvent(event)
 
     # Layout
 
@@ -179,13 +193,21 @@ class MainWindow(QWidget):
         label.setFont(font)
         return label
 
-    def _refresh(self, detail: str = "") -> None:
+    def _refresh(self) -> None:
+        dark = QApplication.palette().color(QPalette.ColorRole.Window).lightness() < 128
+        # Qt draws checkbox outlines from the window colour, which vanishes when dark.
+        palette = QPalette(QApplication.palette())
+        if dark:
+            palette.setColor(QPalette.ColorRole.Window, QColor("#b0b0b0"))
+        self.people.setPalette(palette)
+
+        detail = self._detail
         text = STATE_TEXT[self._state]
         if self._state is State.STOPPED and not self._token:
             text = "Log in to Oliver's Discord account to begin"
         self.status.setText(f"{text}. {detail}" if detail else text)
         colour = STATE_COLOUR.get(self._state)
-        self.status.setStyleSheet(f"color: {colour}" if colour else "")
+        self.status.setStyleSheet(f"color: {COLOURS[colour][dark]}" if colour else "")
         busy = self._state in (State.CONNECTING, State.ONLINE, State.RECONNECTING)
         self.main_button.setText("Stop" if busy else "Connect" if self._token else "Log in to Discord")
         self.main_button.setEnabled(True)
@@ -194,8 +216,9 @@ class MainWindow(QWidget):
         for key, label in self._check_labels.items():
             result = self._results[key]
             label.setText(result)
-            colour = {PASSED: "#2f855a", FAILED: "#c53030"}.get(result)
-            label.setStyleSheet(f"color: {colour}; font-weight: 600" if colour else "")
+            colour = {PASSED: "green", FAILED: "red"}.get(result)
+            style = f"color: {COLOURS[colour][dark]}; font-weight: 600" if colour else ""
+            label.setStyleSheet(style)
 
     # Login
 
@@ -258,6 +281,7 @@ class MainWindow(QWidget):
 
     def _on_state(self, state: str, detail: str) -> None:
         self._state = State(state)
+        self._detail = detail
         if self._state is State.ONLINE:
             self._results["online"] = PASSED
         elif self._state in (State.REJECTED, State.ERROR):
@@ -266,7 +290,7 @@ class MainWindow(QWidget):
                 self._results["online"] = FAILED
         if self._state is State.REJECTED:
             self._forget_login()
-        self._refresh(detail)
+        self._refresh()
 
     def _on_incoming(self, event: Incoming) -> None:
         self._results[event.kind.value] = PASSED

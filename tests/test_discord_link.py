@@ -5,7 +5,15 @@ from types import SimpleNamespace
 import discord
 import pytest
 
-from oliver.discord_link import FIXED_REPLY, DiscordLink, Kind, State, classify, clean_token
+from oliver.discord_link import (
+    FIXED_REPLY,
+    DiscordLink,
+    Kind,
+    State,
+    _Client,
+    classify,
+    clean_token,
+)
 
 ME, ALEX, SAM = 1, 2, 3
 TOKEN = "x" * 60
@@ -191,3 +199,16 @@ def test_problems_stop_once_and_never_show_the_token(app, wait_for, error, expec
     wait_for(lambda: states and states[-1][0] == expected)
     assert len(starts) == 1
     assert TOKEN not in repr(states)
+
+
+def test_real_client_is_safe_by_default(app):
+    """Create the real client, without connecting, and check what it may ping."""
+
+    async def run():
+        client = _Client(DiscordLink())
+        allowed = client.allowed_mentions
+        await client.close()
+        return allowed
+
+    allowed = asyncio.run(run())
+    assert (allowed.everyone, allowed.roles, allowed.users) == (False, False, False)
