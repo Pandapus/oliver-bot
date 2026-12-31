@@ -9,7 +9,7 @@ version=$(uv version --short)
 root=build/deb
 app=$root/opt/$name
 rm -rf build dist
-mkdir -p "$app" "$root/DEBIAN" "$root/etc/apparmor.d" dist \
+mkdir -p "$app" "$root/DEBIAN" dist \
     "$root/usr/share/applications" "$root/usr/share/icons/hicolor/scalable/apps"
 
 uv python install 3.12 --install-dir build/python --no-bin
@@ -28,9 +28,6 @@ chmod 755 "$app/$name"
 
 install -m 644 packaging/$name.desktop "$root/usr/share/applications/"
 install -m 644 packaging/icon.svg "$root/usr/share/icons/hicolor/scalable/apps/$name.svg"
-install -m 644 packaging/apparmor "$root/etc/apparmor.d/$name"
-install -m 755 packaging/postinst packaging/prerm "$root/DEBIAN/"
-echo "/etc/apparmor.d/$name" > "$root/DEBIAN/conffiles"
 cat > "$root/DEBIAN/control" <<CONTROL
 Package: $name
 Version: $version
@@ -41,8 +38,8 @@ Depends: $(paste -sd, packaging/depends.txt | sed 's/,/, /g')
 Section: net
 Priority: optional
 Description: Connection test for Oliver
- Checks that Oliver's Discord account can log in, receive messages and reply.
+ Checks that Oliver's Discord bot can connect, receive messages and reply.
 CONTROL
 
-dpkg-deb --root-owner-group -Zzstd --build "$root" "dist/${name}_${version}_amd64.deb"
+dpkg-deb --root-owner-group -Zzstd -z12 --build "$root" "dist/${name}_${version}_amd64.deb"
 ls -lh dist

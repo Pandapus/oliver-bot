@@ -4,7 +4,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 
-import oliver.login_window  # noqa: F401  The web engine must load before the application.
 from PySide6.QtCore import QElapsedTimer
 from PySide6.QtWidgets import QApplication
 

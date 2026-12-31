@@ -1,4 +1,4 @@
-"""The connection test: does Oliver's account log in, receive and reply?"""
+"""The connection test: does Oliver's bot connect, receive and reply?"""
 
 from __future__ import annotations
 
@@ -6,11 +6,8 @@ import argparse
 import sys
 from importlib.metadata import version
 
-# Qt's web engine has to be imported before the application object is created.
-from .login_window import LoginWindow
-
-from PySide6.QtCore import QEvent, Qt, QTime
-from PySide6.QtGui import QColor, QFont, QPalette
+from PySide6.QtCore import QEvent, Qt, QTime, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -18,7 +15,6 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -32,15 +28,23 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import session_store, system_info
-from .discord_link import DiscordLink, Incoming, Kind, ReplyResult, State, clean_token
+from . import system_info, token_store
+from .discord_link import (
+    DiscordLink,
+    Incoming,
+    Kind,
+    ReplyResult,
+    Servers,
+    State,
+    clean_token,
+)
 
 STATE_TEXT = {
     State.STOPPED: "Not connected",
     State.CONNECTING: "Connecting to Discord…",
     State.ONLINE: "Connected to Discord",
     State.RECONNECTING: "Connection lost. Reconnecting…",
-    State.REJECTED: "Discord ended this login. Log in again to continue.",
+    State.REJECTED: "Discord did not accept the bot token. Add a new one to continue",
     State.ERROR: "Stopped because of a problem",
 }
 STATE_COLOUR = {
@@ -58,39 +62,84 @@ COLOURS = {
 }
 KIND_TEXT = {
     Kind.DM: "Direct message",
-    Kind.MESSAGE_REQUEST: "Message request",
     Kind.MENTION: "Mention",
 }
 CHECKS = {
-    "login": "Log in to Discord",
-    "saved": "Login saved in the keyring",
-    "online": "Connected",
+    "saved": "Bot token saved in the keyring",
+    "online": "Connected to Discord",
+    "server": "Added to a server",
     "dm": "Direct message received",
     "mention": "Mention received",
-    "message_request": "Message request received",
     "dm_reply": "Replied to a direct message",
     "mention_reply": "Replied to a mention",
-    "message_request_reply": "Replied to a message request",
 }
+CHECK_ROWS = 4
+PORTAL_URL = "https://discord.com/developers/applications"
 WAITING, PASSED, FAILED = "Waiting", "Passed", "Failed"
 
 
+class TokenDialog(QDialog):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Add the bot token")
+        self.token: str | None = None
+        steps = QLabel(
+            f'<ol style="margin-left: -20px"><li>Open the <a href="{PORTAL_URL}">Discord Developer Portal</a> '
+            "and choose <b>New Application</b>.</li>"
+            "<li>Under <b>Bot</b>, choose <b>Reset Token</b> and copy the token.</li>"
+            "<li>Paste it below.</li></ol>"
+        )
+        steps.setOpenExternalLinks(True)
+        steps.setWordWrap(True)
+        self.field = QLineEdit()
+        self.field.setAccessibleName("Bot token")
+        self.field.setPlaceholderText("Bot token")
+        self.field.setEchoMode(QLineEdit.EchoMode.Password)
+        self.problem = QLabel("Anyone with this token controls the bot, so never share it.")
+        self.problem.setWordWrap(True)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Save
+        )
+        buttons.accepted.connect(self._check)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(12)
+        for widget in (steps, self.field, self.problem, buttons):
+            layout.addWidget(widget)
+        self.setMinimumWidth(460)
+        self.field.setFocus()
+
+    def _check(self) -> None:
+        self.token = clean_token(self.field.text())
+        if self.token:
+            self.accept()
+        else:
+            self.problem.setText(
+                "That is not a bot token. It has three parts separated by dots, and comes "
+                "from the Bot page, not the General Information page."
+            )
+
+
 class MainWindow(QWidget):
-    def __init__(self, link: DiscordLink, store=session_store) -> None:
+    def __init__(self, link: DiscordLink, store=token_store) -> None:
         self._ready = False
         super().__init__()
         self._link = link
         self._store = store
         self._token: str | None = None
+        self._invite_url: str | None = None
         self._state = State.STOPPED
         self._detail = ""
         self._results = dict.fromkeys(CHECKS, WAITING)
         self._notes: list[str] = []
         self._build()
         link.state_changed.connect(self._on_state)
+        link.servers_changed.connect(self._on_servers)
         link.incoming.connect(self._on_incoming)
         link.reply_finished.connect(self._on_reply)
-        self._load_saved_login()
+        if store:
+            self._load_saved_token()
         self._refresh()
         self._ready = True
 
@@ -129,7 +178,7 @@ class MainWindow(QWidget):
         checks.setVerticalSpacing(8)
         self._check_labels: dict[str, QLabel] = {}
         for index, (key, text) in enumerate(CHECKS.items()):
-            row, column = index % 3, index // 3 * 2
+            row, column = index % CHECK_ROWS, index // CHECK_ROWS * 2
             result = QLabel()
             self._check_labels[key] = result
             checks.addWidget(QLabel(text), row, column)
@@ -157,14 +206,16 @@ class MainWindow(QWidget):
         columns.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         columns.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
 
-        self.paste_button = QPushButton("Paste a session token…")
-        self.paste_button.clicked.connect(self._paste_token)
-        self.forget_button = QPushButton("Forget login")
-        self.forget_button.clicked.connect(self._forget_login)
+        self.invite_button = QPushButton("Add to a server…")
+        self.invite_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(self._invite_url))
+        )
+        self.forget_button = QPushButton("Forget token")
+        self.forget_button.clicked.connect(self._forget_token)
         report_button = QPushButton("Show report")
         report_button.clicked.connect(self._show_report)
         footer = QHBoxLayout()
-        footer.addWidget(self.paste_button)
+        footer.addWidget(self.invite_button)
         footer.addWidget(self.forget_button)
         footer.addStretch(1)
         footer.addWidget(report_button)
@@ -204,14 +255,14 @@ class MainWindow(QWidget):
         detail = self._detail
         text = STATE_TEXT[self._state]
         if self._state is State.STOPPED and not self._token:
-            text = "Log in to Oliver's Discord account to begin"
+            text = "Add the bot token to begin"
         self.status.setText(f"{text}. {detail}" if detail else text)
         colour = STATE_COLOUR.get(self._state)
         self.status.setStyleSheet(f"color: {COLOURS[colour][dark]}" if colour else "")
         busy = self._state in (State.CONNECTING, State.ONLINE, State.RECONNECTING)
-        self.main_button.setText("Stop" if busy else "Connect" if self._token else "Log in to Discord")
+        self.main_button.setText("Stop" if busy else "Connect" if self._token else "Add bot token…")
         self.main_button.setEnabled(True)
-        self.paste_button.setEnabled(not busy)
+        self.invite_button.setEnabled(bool(self._invite_url))
         self.forget_button.setEnabled(bool(self._token) and not busy)
         for key, label in self._check_labels.items():
             result = self._results[key]
@@ -220,25 +271,24 @@ class MainWindow(QWidget):
             style = f"color: {COLOURS[colour][dark]}; font-weight: 600" if colour else ""
             label.setStyleSheet(style)
 
-    # Login
+    # Token
 
-    def _load_saved_login(self) -> None:
+    def _load_saved_token(self) -> None:
         try:
             self._token = self._store.load()
-        except session_store.StoreError:
+        except token_store.StoreError:
             self._note("The system keyring could not be opened")
         if self._token:
-            self._results["login"] = self._results["saved"] = PASSED
+            self._results["saved"] = PASSED
 
     def _use_token(self, token: str) -> None:
         self._token = token
-        self._results["login"] = PASSED
         try:
             self._store.save(token)
             self._results["saved"] = PASSED
-        except session_store.StoreError:
+        except token_store.StoreError:
             self._results["saved"] = FAILED
-            self._note("The keyring refused to save the login. It is kept until you close the app")
+            self._note("The keyring refused to save the token. It is kept until you close the app")
         self._link.start(token)
 
     def _on_main_button(self) -> None:
@@ -248,33 +298,19 @@ class MainWindow(QWidget):
         elif self._token:
             self._link.start(self._token)
         else:
-            window = LoginWindow(self)
-            window.logged_in.connect(self._use_token)
-            window.open()
+            dialog = TokenDialog(self)
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self._use_token(dialog.token)
+            dialog.deleteLater()
 
-    def _paste_token(self) -> None:
-        text, accepted = QInputDialog.getText(
-            self,
-            "Paste a session token",
-            "Only needed if the login window does not work.\n"
-            "The token gives full access to the account, so never share it.",
-            QLineEdit.EchoMode.Password,
-        )
-        if not accepted:
-            return
-        token = clean_token(text)
-        if token:
-            self._use_token(token)
-        else:
-            QMessageBox.warning(self, "Not a session token", "That does not look like a session token.")
-
-    def _forget_login(self) -> None:
+    def _forget_token(self) -> None:
         self._token = None
-        self._results["login"] = self._results["saved"] = WAITING
+        self._invite_url = None
+        self._results["saved"] = WAITING
         try:
             self._store.forget()
-        except session_store.StoreError:
-            self._note("The keyring refused to remove the login")
+        except token_store.StoreError:
+            self._note("The keyring refused to remove the token")
         self._refresh()
 
     # Events from Discord
@@ -289,10 +325,21 @@ class MainWindow(QWidget):
             if self._results["online"] == WAITING:
                 self._results["online"] = FAILED
         if self._state is State.REJECTED:
-            self._forget_login()
+            self._forget_token()
+        self._refresh()
+
+    def _on_servers(self, servers: Servers) -> None:
+        self._invite_url = servers.invite_url
+        self._results["server"] = PASSED if servers.count else WAITING
+        self._note(f"In {servers.count} server{'' if servers.count == 1 else 's'}")
         self._refresh()
 
     def _on_incoming(self, event: Incoming) -> None:
+        if event.kind is Kind.ROLE_MENTION:
+            text = "Mentioned the bot's role. Pick the bot itself from the list instead"
+            self._add_event(text, event.person_name, event.place)
+            self._note(text)
+            return
         self._results[event.kind.value] = PASSED
         text = f"{KIND_TEXT[event.kind]} received"
         if event.text_length == 0:
@@ -350,7 +397,7 @@ class MainWindow(QWidget):
         self._notes.append(f"{QTime.currentTime().toString('HH:mm:ss')}  {text}")
 
     def report(self) -> str:
-        """Everything needed to judge the test, without names, messages or the login."""
+        """Everything needed to judge the test, without names, messages or the token."""
         lines = [f"Oliver connection test {version('oliver')}", ""]
         lines += [f"{name}: {value}" for name, value in system_info.collect().items()]
         lines += ["", *(f"{text}: {self._results[key]}" for key, text in CHECKS.items())]
@@ -368,15 +415,13 @@ class MainWindow(QWidget):
         copy.clicked.connect(lambda: QApplication.clipboard().setText(text.toPlainText()))
         buttons.rejected.connect(dialog.reject)
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel("Contains no names, messages or login details."))
+        layout.addWidget(QLabel("Contains no names, messages or token."))
         layout.addWidget(text)
         layout.addWidget(buttons)
         dialog.exec()
         dialog.deleteLater()
 
     def closeEvent(self, event) -> None:
-        for window in self.findChildren(LoginWindow):
-            window.reject()
         self._link.stop(wait_seconds=6)
         super().closeEvent(event)
 
@@ -395,11 +440,13 @@ def main() -> int:
     app.setDesktopFileName("oliver-connection-test")
     app.setStyle("Fusion")
     if options.self_check:
-        from .self_check import run
-
-        return run(app)
+        window = MainWindow(DiscordLink(), store=None)
+        window.show()
+        app.processEvents()
+        print("Window:", "ok" if window.isVisible() else "FAILED")
+        return 0 if window.isVisible() else 1
     if sys.platform != "linux":
-        # Oliver's account must never be used on the development PC.
+        # Oliver only ever runs on the Ubuntu PC, never on the development PC.
         QMessageBox.information(None, "Oliver", "The connection test only runs on the Ubuntu PC.")
         return 1
     window = MainWindow(DiscordLink())

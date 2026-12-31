@@ -2,7 +2,7 @@
 
 Discord runs on its own thread with its own asyncio loop, so the window stays
 responsive. Everything is reported back through Qt signals. Message text and the
-session token are never logged or passed to the interface.
+bot token are never logged or passed to the interface.
 """
 
 from __future__ import annotations
@@ -20,7 +20,15 @@ from PySide6.QtCore import QObject, Signal
 
 FIXED_REPLY = "Oliver connection test: I got your message. (Automatic reply)"
 REPLY_COOLDOWN_SECONDS = 10
-SESSION_REJECTED_CODE = 4004
+TOKEN_REJECTED_CODE = 4004
+
+# What the bot asks for when added to a server. Nothing else is needed to chat.
+PERMISSIONS = discord.Permissions(
+    view_channel=True,
+    send_messages=True,
+    send_messages_in_threads=True,
+    read_message_history=True,
+)
 
 
 class State(StrEnum):
@@ -34,8 +42,8 @@ class State(StrEnum):
 
 class Kind(StrEnum):
     DM = "dm"
-    MESSAGE_REQUEST = "message_request"
     MENTION = "mention"
+    ROLE_MENTION = "role_mention"
 
 
 @dataclass(frozen=True)
@@ -48,6 +56,12 @@ class Incoming:
 
 
 @dataclass(frozen=True)
+class Servers:
+    count: int
+    invite_url: str
+
+
+@dataclass(frozen=True)
 class ReplyResult:
     kind: Kind
     person_id: int
@@ -56,9 +70,10 @@ class ReplyResult:
 
 
 def clean_token(value: str) -> str | None:
-    """Return a usable session token, or None if the value cannot be one."""
+    """Return a usable bot token, or None if the value cannot be one."""
     value = value.strip().strip("\"'")
-    return value if re.fullmatch(r"[A-Za-z0-9._\-]{40,}", value) else None
+    pattern = r"[A-Za-z0-9_\-]{18,}\.[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{25,}"
+    return value if re.fullmatch(pattern, value) else None
 
 
 def classify(message: discord.Message, own_id: int) -> Kind | None:
@@ -69,11 +84,14 @@ def classify(message: discord.Message, own_id: int) -> Kind | None:
         return None
     channel = message.channel
     if channel.type is discord.ChannelType.private:
-        pending = channel.is_message_request() and not channel.is_accepted()
-        return Kind.MESSAGE_REQUEST if pending else Kind.DM
+        return Kind.DM
     # `mentions` holds people only, so @everyone, @here and roles never match.
     if any(user.id == own_id for user in message.mentions):
         return Kind.MENTION
+    # A bot often has a role with its own name, which is easy to pick by mistake.
+    # Discord does not share the text of such a message, so it cannot be answered.
+    if any(role.tags and role.tags.bot_id == own_id for role in message.role_mentions):
+        return Kind.ROLE_MENTION
     return None
 
 
@@ -81,15 +99,13 @@ def describe_place(message: discord.Message) -> str:
     channel = message.channel
     if channel.type is discord.ChannelType.private:
         return "Direct message"
-    if channel.type is discord.ChannelType.group:
-        return "Group chat"
     return f"#{channel.name}"
 
 
 def explain(error: BaseException) -> str:
     """Turn an error into a plain sentence that is safe to show and share."""
-    if isinstance(error, discord.CaptchaRequired):
-        return "Discord asked for a CAPTCHA. Open Discord on this account and complete it there."
+    if isinstance(error, discord.Forbidden):
+        return f"Discord did not allow it. The bot may lack permission there (code {error.code})."
     if isinstance(error, discord.HTTPException):
         return f"Discord refused the request (HTTP {error.status}, code {error.code})."
     if isinstance(error, discord.ConnectionClosed):
@@ -101,15 +117,31 @@ def explain(error: BaseException) -> str:
 
 class _Client(discord.Client):
     def __init__(self, link: DiscordLink) -> None:
+        # Only what is needed to see DMs and mentions. No special approval required.
+        intents = discord.Intents(guilds=True, guild_messages=True, dm_messages=True)
         super().__init__(
+            intents=intents,
             allowed_mentions=discord.AllowedMentions(
                 everyone=False, roles=False, users=False, replied_user=True
-            )
+            ),
         )
         self._link = link
 
+    def _report_servers(self) -> None:
+        invite = discord.utils.oauth_url(
+            self.application_id, permissions=PERMISSIONS, scopes=("bot",)
+        )
+        self._link.servers_changed.emit(Servers(len(self.guilds), invite))
+
     async def on_ready(self) -> None:
         self._link.report_state(State.ONLINE)
+        self._report_servers()
+
+    async def on_guild_join(self, _guild: discord.Guild) -> None:
+        self._report_servers()
+
+    async def on_guild_remove(self, _guild: discord.Guild) -> None:
+        self._report_servers()
 
     async def on_resumed(self) -> None:
         self._link.report_state(State.ONLINE)
@@ -125,6 +157,7 @@ class _Client(discord.Client):
 
 class DiscordLink(QObject):
     state_changed = Signal(str, str)
+    servers_changed = Signal(object)
     incoming = Signal(object)
     reply_finished = Signal(object)
 
@@ -198,7 +231,7 @@ class DiscordLink(QObject):
         except discord.LoginFailure:
             final = State.REJECTED
         except discord.ConnectionClosed as error:
-            rejected = error.code == SESSION_REJECTED_CODE
+            rejected = error.code == TOKEN_REJECTED_CODE
             final = State.REJECTED if rejected else State.ERROR
             detail = "" if rejected else explain(error)
         except Exception as error:  # Shown to the owner instead of crashing.
@@ -227,7 +260,7 @@ class DiscordLink(QObject):
                 text_length=len(message.content),
             )
         )
-        if person.id not in self._reply_to:
+        if kind is Kind.ROLE_MENTION or person.id not in self._reply_to:
             return
         now = time.monotonic()
         if now - self._last_reply.get(person.id, float("-inf")) < REPLY_COOLDOWN_SECONDS:
