@@ -1,0 +1,82 @@
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install system libraries
+        run: sudo apt-get update -q && xargs -a packaging/depends.txt sudo apt-get install -yq --no-install-recommends
+      - name: Run tests
+        env:
+          # Only the installed package has the AppArmor profile the sandbox needs.
+          # The package job below checks the web engine with its sandbox on.
+          QTWEBENGINE_DISABLE_SANDBOX: "1"
+        run: uv run --frozen pytest
+
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: packaging/build_deb.sh
+      - name: Install the package like a user would
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ./dist/*.deb xvfb desktop-file-utils
+      - name: Check for missing system libraries
+        run: |
+          qt=$(find /opt/oliver-connection-test -type d -path '*PySide6/Qt')
+          missing=$(ldd "$qt"/lib/libQt6WebEngineCore.so.6 "$qt"/libexec/QtWebEngineProcess \
+            "$qt"/plugins/platforms/libqxcb.so "$qt"/plugins/platforms/libqwayland*.so | grep 'not found' || true)
+          if [ -n "$missing" ]; then echo "$missing"; exit 1; fi
+      - name: Start the installed app
+        run: |
+          desktop-file-validate /usr/share/applications/oliver-connection-test.desktop
+          sysctl kernel.apparmor_restrict_unprivileged_userns
+          xvfb-run -a timeout 90 /opt/oliver-connection-test/oliver-connection-test --self-check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    # A new version appears when the version number in pyproject.toml changes on main.
+    if: github.event_name == 'push'
+    needs: [test, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+      - name: Publish the installer
+        run: |
+          file=$(ls *.deb)
+          version=$(echo "$file" | cut -d_ -f2)
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "Version $version is already published."
+          else
+            gh release create "v$version" "$file" --target "$GITHUB_SHA" --generate-notes \
+              --title "Oliver connection test $version"
+          fi

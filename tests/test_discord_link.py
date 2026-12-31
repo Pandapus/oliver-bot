@@ -1,0 +1,193 @@
+import asyncio
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+
+import discord
+import pytest
+
+from oliver.discord_link import FIXED_REPLY, DiscordLink, Kind, State, classify, clean_token
+
+ME, ALEX, SAM = 1, 2, 3
+TOKEN = "x" * 60
+
+
+class FakeChannel:
+    def __init__(self, type_, request=False, accepted=False, error=None):
+        self.type = type_
+        self.name = "general"
+        self.sent = []
+        self.error = error
+        self._request, self._accepted = request, accepted
+
+    def is_message_request(self):
+        return self._request
+
+    def is_accepted(self):
+        return self._accepted
+
+    @asynccontextmanager
+    async def typing(self):
+        yield
+
+    async def send(self, text):
+        if self.error:
+            raise self.error
+        self.sent.append(text)
+
+
+def make_message(author=ALEX, channel=None, mentions=(), bot=False, webhook=None, type_=None):
+    channel = channel or FakeChannel(discord.ChannelType.private)
+    message = SimpleNamespace(
+        author=SimpleNamespace(id=author, bot=bot, display_name=f"person {author}"),
+        channel=channel,
+        content="a private sentence",
+        mentions=[SimpleNamespace(id=person) for person in mentions],
+        type=type_ or discord.MessageType.default,
+        webhook_id=webhook,
+        replies=[],
+    )
+
+    async def reply(text):
+        message.replies.append(text)
+
+    message.reply = reply
+    return message
+
+
+def http_error(cls, status):
+    response = SimpleNamespace(status=status, reason="refused", status_code=status)
+    return cls(response, {"code": 50007, "message": "secret detail"})
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (make_message(), Kind.DM),
+        (make_message(channel=FakeChannel(discord.ChannelType.private, request=True)), Kind.MESSAGE_REQUEST),
+        (make_message(channel=FakeChannel(discord.ChannelType.private, request=True, accepted=True)), Kind.DM),
+        (make_message(channel=FakeChannel(discord.ChannelType.text), mentions=[ME]), Kind.MENTION),
+        (make_message(channel=FakeChannel(discord.ChannelType.group), mentions=[ME]), Kind.MENTION),
+        (make_message(channel=FakeChannel(discord.ChannelType.text)), None),
+        (make_message(channel=FakeChannel(discord.ChannelType.text), mentions=[SAM]), None),
+        (make_message(channel=FakeChannel(discord.ChannelType.group)), None),
+        (make_message(author=ME), None),
+        (make_message(bot=True), None),
+        (make_message(webhook=99), None),
+        (make_message(type_=discord.MessageType.call), None),
+    ],
+)
+def test_classify(message, expected):
+    assert classify(message, ME) is expected
+
+
+def test_clean_token():
+    assert clean_token(f'  "{TOKEN}"\n') == TOKEN
+    for bad in ("", "undefined", "Bot " + TOKEN, "short", TOKEN + "\nx"):
+        assert clean_token(bad) is None
+
+
+def handle(link, *messages):
+    async def run():
+        for message in messages:
+            await link.handle_message(message, ME)
+
+    asyncio.run(run())
+
+
+def test_only_ticked_people_get_a_reply(app):
+    link = DiscordLink(typing_seconds=0)
+    seen, replies = [], []
+    link.incoming.connect(seen.append)
+    link.reply_finished.connect(replies.append)
+    link.set_reply_to({ALEX})
+    alex, sam = make_message(ALEX), make_message(SAM)
+    handle(link, alex, sam)
+    assert [event.person_id for event in seen] == [ALEX, SAM]
+    assert alex.channel.sent == [FIXED_REPLY]
+    assert sam.channel.sent == []
+    assert [reply.sent for reply in replies] == [True]
+    assert "a private sentence" not in repr(seen)
+
+
+def test_mentions_are_answered_as_discord_replies(app):
+    link = DiscordLink(typing_seconds=0)
+    link.set_reply_to({ALEX})
+    message = make_message(channel=FakeChannel(discord.ChannelType.text), mentions=[ME])
+    handle(link, message)
+    assert message.replies == [FIXED_REPLY]
+    assert message.channel.sent == []
+
+
+def test_quick_messages_get_one_reply(app):
+    link = DiscordLink(typing_seconds=0)
+    link.set_reply_to({ALEX})
+    first, second = make_message(), make_message()
+    handle(link, first, second)
+    assert len(first.channel.sent) + len(second.channel.sent) == 1
+
+
+def test_refused_reply_is_reported_without_discords_text(app):
+    link = DiscordLink(typing_seconds=0)
+    replies = []
+    link.reply_finished.connect(replies.append)
+    link.set_reply_to({ALEX})
+    channel = FakeChannel(
+        discord.ChannelType.private, request=True, error=http_error(discord.Forbidden, 403)
+    )
+    handle(link, make_message(channel=channel))
+    assert not replies[0].sent
+    assert replies[0].kind is Kind.MESSAGE_REQUEST
+    assert "403" in replies[0].detail and "secret" not in replies[0].detail
+
+
+class FakeClient:
+    def __init__(self, link, error=None):
+        self.link, self.error, self.closed = link, error, False
+
+    async def start(self, token):
+        assert token == TOKEN
+        if self.error:
+            raise self.error
+        self.link.report_state(State.ONLINE)
+        await asyncio.Event().wait()
+
+    async def close(self):
+        self.closed = True
+
+
+def test_connects_and_stops(app, wait_for):
+    clients, states = [], []
+    link = DiscordLink(client_factory=lambda l: clients.append(FakeClient(l)) or clients[0])
+    link.state_changed.connect(lambda state, _detail: states.append(state))
+    link.start(TOKEN)
+    wait_for(lambda: "online" in states)
+    link.stop(wait_seconds=5)
+    wait_for(lambda: "stopped" in states)
+    assert not link.running
+    assert clients[0].closed
+    assert states == ["connecting", "online", "stopped"]
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (discord.LoginFailure("Improper token"), "rejected"),
+        (discord.ConnectionClosed(4004, "Authentication failed"), "rejected"),
+        (discord.ConnectionClosed(4013, "other"), "error"),
+        (OSError("no network"), "error"),
+        (RuntimeError(TOKEN), "error"),
+    ],
+)
+def test_problems_stop_once_and_never_show_the_token(app, wait_for, error, expected):
+    starts, states = [], []
+
+    def factory(link):
+        starts.append(1)
+        return FakeClient(link, error)
+
+    link = DiscordLink(client_factory=factory)
+    link.state_changed.connect(lambda state, detail: states.append((state, detail)))
+    link.start(TOKEN)
+    wait_for(lambda: states and states[-1][0] == expected)
+    assert len(starts) == 1
+    assert TOKEN not in repr(states)

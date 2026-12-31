@@ -1,0 +1,9 @@
+# Ubuntu blocks the sandbox used by Qt's web engine unless an app declares it.
+# This allows that sandbox for Oliver only, so the login page stays isolated.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile oliver-connection-test /opt/oliver-connection-test/** flags=(unconfined) {
+  userns,
+  include if exists <local/oliver-connection-test>
+}
