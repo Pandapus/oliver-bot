@@ -17,6 +17,7 @@ from PySide6.QtWebEngineCore import (
 )
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QDialog, QVBoxLayout, QWidget
+from shiboken6 import delete, isValid
 
 from .discord_link import clean_token
 
@@ -99,8 +100,10 @@ class LoginWindow(QDialog):
         self.accept()
 
     def done(self, result: int) -> None:
-        # The page must go before its profile, or Qt warns and may crash.
-        self._view.setPage(None)
-        self._page.deleteLater()
+        # The page must be gone before its profile, or the app crashes on exit.
+        # Deleting it later is not enough, because the app may quit before then.
+        if isValid(self._page):
+            self._view.setPage(None)
+            delete(self._page)
         super().done(result)
         self.deleteLater()

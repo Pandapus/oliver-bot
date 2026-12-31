@@ -375,6 +375,8 @@ class MainWindow(QWidget):
         dialog.deleteLater()
 
     def closeEvent(self, event) -> None:
+        for window in self.findChildren(LoginWindow):
+            window.reject()
         self._link.stop(wait_seconds=6)
         super().closeEvent(event)
 

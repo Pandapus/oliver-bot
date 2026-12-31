@@ -141,13 +141,14 @@ class DiscordLink(QObject):
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task | None = None
         self._stopping = False
+        self._active = False
         self._last_reply: dict[int, float] = {}
         # Replaced as a whole, never changed in place, so both threads can use it.
         self._reply_to: frozenset[int] = frozenset()
 
     @property
     def running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        return self._active
 
     def set_reply_to(self, person_ids: set[int]) -> None:
         self._reply_to = frozenset(person_ids)
@@ -156,9 +157,10 @@ class DiscordLink(QObject):
         if self.running:
             return
         self._stopping = False
+        self._active = True
         self.report_state(State.CONNECTING)
         self._thread = threading.Thread(
-            target=lambda: asyncio.run(self._run(token)), name="discord", daemon=True
+            target=self._run_thread, args=(token,), name="discord", daemon=True
         )
         self._thread.start()
 
@@ -176,7 +178,13 @@ class DiscordLink(QObject):
     def report_state(self, state: State, detail: str = "") -> None:
         self.state_changed.emit(state.value, detail)
 
-    async def _run(self, token: str) -> None:
+    def _run_thread(self, token: str) -> None:
+        final, detail = asyncio.run(self._run(token))
+        # Only report the end once everything is closed, so it can start again at once.
+        self._active = False
+        self.report_state(final, detail)
+
+    async def _run(self, token: str) -> tuple[State, str]:
         self._loop = asyncio.get_running_loop()
         self._task = asyncio.current_task()
         final, detail = State.STOPPED, ""
@@ -203,7 +211,7 @@ class DiscordLink(QObject):
                 except Exception:
                     pass  # Already disconnecting. Nothing useful to report.
             self._loop = None
-        self.report_state(final, detail)
+        return final, detail
 
     async def handle_message(self, message: discord.Message, own_id: int) -> None:
         kind = classify(message, own_id)

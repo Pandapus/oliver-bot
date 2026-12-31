@@ -170,3 +170,14 @@ def test_colours_follow_the_system_theme(app, link):
         assert "#68d391" in window._check_labels["login"].styleSheet()
     finally:
         app.setPalette(original)
+
+
+def test_closing_the_app_closes_an_open_login_window(app, link, login_site):
+    window = MainWindow(link, FakeStore())
+    window.show()
+    login = LoginWindow(window, origin=login_site.replace("127.0.0.1", "localhost"))
+    results = []
+    login.finished.connect(results.append)
+    login.open()
+    window.close()
+    assert results == [LoginWindow.DialogCode.Rejected.value]

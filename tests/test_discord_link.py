@@ -176,6 +176,24 @@ def test_connects_and_stops(app, wait_for):
     assert states == ["connecting", "online", "stopped"]
 
 
+def test_can_connect_again_the_moment_it_stops(app, wait_for):
+    link = DiscordLink(client_factory=FakeClient)
+    states = []
+
+    def on_state(state, _detail):
+        states.append(state)
+        if state == "stopped" and states.count("stopped") == 1:
+            assert not link.running
+            link.start(TOKEN)
+        elif state == "online":
+            link.stop()
+
+    link.state_changed.connect(on_state)
+    link.start(TOKEN)
+    wait_for(lambda: states.count("stopped") == 2)
+    assert states == ["connecting", "online", "stopped"] * 2
+
+
 @pytest.mark.parametrize(
     ("error", "expected"),
     [

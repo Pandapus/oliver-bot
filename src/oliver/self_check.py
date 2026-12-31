@@ -9,6 +9,7 @@ import keyring
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWidgets import QApplication
+from shiboken6 import delete
 
 from .login_window import SessionInterceptor
 
@@ -48,8 +49,8 @@ def login_page_works(app: QApplication, timeout_ms: int = 30_000) -> bool:
     app.exec()
     timer.stop()
     server.shutdown()
-    page.deleteLater()
-    app.processEvents()
+    delete(page)  # Before its profile, or the web engine crashes on exit.
+    delete(profile)
     return found[:1] == [FAKE_TOKEN]
 
 
