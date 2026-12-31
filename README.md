@@ -1,24 +1,30 @@
 # Oliver
 
-A desktop app for Ubuntu that connects a local language model to a Discord account. See the [product requirements](docs/PRD.md).
+A desktop app for Ubuntu that connects a local language model to a Discord bot. See the [product requirements](docs/PRD.md).
 
 ## Current state: connection test
 
-A small app that checks whether Oliver's Discord account can log in, receive messages and reply. It does not use a model.
+A small app that checks whether Oliver's Discord bot can connect, receive messages and reply. It does not use a model.
 
 **Install (Ubuntu PC):** download the `.deb` from the latest release, double-click it and choose Install.
 
+**Create the bot (once):**
+
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), choose *New Application* and give it the name people should see.
+2. Under *Installation*, set the install link to *None*. Under *Bot*, turn off *Public Bot*. Now only you can add it to servers.
+3. Under *Bot*, choose *Reset Token* and copy the token. Leave the privileged intents off.
+
 **Use:**
 
-1. Open *Oliver connection test* and log in to Oliver's account.
-2. Send the account a direct message from another account, then mention it in a server.
-3. Tick the person's name and send both again. A fixed reply should arrive.
-4. If possible, have someone who is not a friend of the account send it a direct message.
+1. Open *Oliver connection test*, choose *Add bot token* and paste it.
+2. Choose *Add to a server* and pick your server.
+3. Send the bot a direct message, then mention it in the server. Pick the bot itself, not a role with the same name.
+4. Tick your name and send both again, at least 10 seconds apart. A fixed reply should arrive.
 5. Choose *Show report* and copy the result.
 
 ## Development
 
-Oliver's account is only ever used on the Ubuntu PC. Tests use stand-ins and never contact Discord.
+Oliver only ever connects from the Ubuntu PC. Tests use stand-ins and never contact Discord.
 
 ```
 uv sync

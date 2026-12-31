@@ -1,4 +1,4 @@
-"""Keeps the Discord session in the system keyring, and nowhere else."""
+"""Keeps the bot token in the system keyring, and nowhere else."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ import keyring
 from keyring.errors import KeyringError, PasswordDeleteError
 
 SERVICE = "oliver"
-ENTRY = "discord-session"
+ENTRY = "discord-bot-token"
+OLD_ENTRY = "discord-session"  # A personal account login saved by version 0.1.0.
 
 
 class StoreError(Exception):
@@ -15,6 +16,8 @@ class StoreError(Exception):
 
 def load() -> str | None:
     try:
+        if keyring.get_password(SERVICE, OLD_ENTRY):
+            keyring.delete_password(SERVICE, OLD_ENTRY)
         return keyring.get_password(SERVICE, ENTRY)
     except KeyringError as error:
         raise StoreError from error

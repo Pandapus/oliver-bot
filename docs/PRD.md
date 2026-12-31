@@ -1,15 +1,15 @@
 # Oliver: product requirements
 
-**Status:** Draft 4, 2026-12-31
+**Status:** Draft 5, 2026-12-31
 **Name:** "Oliver" is a working title taken from the repo name.
 
 Requirements marked **[O1]**, **[O2]** and so on depend on something not yet known. The matching item is in [section 12](#12-still-to-confirm).
 
 ## 1. Summary
 
-Oliver is a desktop app for Ubuntu that connects a local language model to a Discord account. It starts llama.cpp, loads the model, and replies to direct messages and mentions with a personality the owner writes. The owner does everything in the app and never needs a terminal.
+Oliver is a desktop app for Ubuntu that connects a local language model to a Discord bot. It starts llama.cpp, loads the model, and replies to direct messages and mentions with a personality the owner writes. The owner does everything in the app and never needs a terminal.
 
-It is a hobby project, made mainly for one Discord server and a small group of friends. Anyone else who messages the account also gets an answer.
+It is a hobby project, made mainly for one Discord server and a small group of friends.
 
 ## 2. Goals and non-goals
 
@@ -28,18 +28,19 @@ It is a hobby project, made mainly for one Discord server and a small group of f
 - Remote or browser access to the app.
 - Downloading models or installing llama.cpp. Both are already on the PC.
 - Long-term memory about people.
-- Multiple Discord accounts or several personalities running at once.
+- Multiple bots or several personalities running at once.
+- Slash commands and group DMs. Discord does not let bots join group DMs.
 
 ## 3. Decisions made
 
 | Topic | Decision |
 |---|---|
-| Discord account | A normal user account used only by Oliver, separate from the owner's everyday account, with the risk accepted (see 3.1) |
+| Discord account | An official Discord bot, replacing the earlier plan to use a personal account (see 3.1) |
 | Agent scope | Chat only |
 | Interface | Native desktop app on the Ubuntu PC |
 | Context reset | After a set period of inactivity, per person |
-| Connecting the account | Discord's own login page in a window inside Oliver |
-| Who it answers | Anyone, with a block list and limits (see 3.2) |
+| Connecting the bot | The owner pastes the bot token into Oliver once |
+| Who it answers | Anyone who can reach the bot, with a block list and limits (see 3.2) |
 | Memory | One per person, shared between DMs and servers (see 3.3) |
 | Mentions in channels | It sees only what that person says to it, not the surrounding chat |
 | Honesty | It says it is an AI when someone sincerely asks |
@@ -49,17 +50,19 @@ It is a hobby project, made mainly for one Discord server and a small group of f
 | Getting new versions | A private GitHub repository builds the installer on Linux (see 9.2) |
 | Graphics memory | 8 GB or less |
 
-### 3.1 Accepted risk: personal account
+### 3.1 Official Discord bot
 
-Discord prohibits automating normal user accounts and may terminate accounts that do it. The owner knows this and accepts it. The consequences for the design are:
+Oliver uses a bot made in Discord's Developer Portal, which is the way Discord allows automation. What this means:
 
-- Discord code sits behind one small interface, so moving to an official bot account later means replacing one module.
-- If Discord ends the session or locks the account, Oliver stops and tells the owner. It does not try to log in again.
-- Discord changes to its private user API can break Oliver without warning.
+- The bot has its own name and picture, and Discord marks it as an app.
+- People can message it when they share a server with it.
+- It can read DMs and messages that mention it without special approval from Discord. It cannot read other channel messages, and does not ask to.
+- The owner cannot log in as the bot in the Discord app, so cannot read its DMs or answer for it there. **[O4]**
+- The bot is kept private in the Developer Portal, so only the owner can add it to servers.
 
 ### 3.2 Open access with an uncensored model
 
-The chosen model is built not to refuse requests, and strangers can message it. Oliver may therefore write offensive or harmful things to people the owner does not know, from the owner's Discord account. The design reduces this but cannot prevent it:
+The chosen model is built not to refuse requests, and anyone in a server with the bot can message it. Oliver may therefore write offensive or harmful things to people the owner does not know. Discord's rules for bots still apply, and breaking them can get the bot removed. The design reduces this but cannot prevent it:
 
 - The starter personality includes a few editable content limits (P8).
 - The owner can block people, limit how much each person can send, and narrow access at any time (D4, D14, D15).
@@ -72,7 +75,7 @@ Oliver remembers what someone said in a DM when that person mentions it in a ser
 ## 4. Users
 
 - **Owner:** runs the Ubuntu PC, writes the personality and changes settings. Comfortable with a desktop app and should not need a terminal.
-- **Chatters:** mostly friends, plus anyone else who messages the account, from any Discord client. They install nothing and never see the prompt or settings.
+- **Chatters:** mostly friends, plus anyone else in a server with the bot, from any Discord client. They install nothing and never see the prompt or settings.
 
 ## 5. Main flows
 
@@ -80,7 +83,7 @@ Oliver remembers what someone said in a DM when that person mentions it in a ser
 
 1. Open Oliver from the Ubuntu app launcher.
 2. **Model:** Oliver looks for `llama-server` and `.gguf` files in common locations. The owner confirms what it found or picks files with a file chooser.
-3. **Discord:** log in to Oliver's account on Discord's own page, shown inside the app.
+3. **Discord:** create the bot in the Developer Portal, following steps shown in Oliver, and paste its token. Then press **Add to a server**.
 4. **Personality:** write a prompt or start from a short example.
 5. **Access:** start with chosen people for testing, or open it to anyone.
 6. Press **Start**.
@@ -121,9 +124,9 @@ Oliver remembers what someone said in a DM when that person mentions it in a ser
 
 | ID | Priority | Requirement |
 |---|---|---|
-| D1 | Must | Connect the account through Discord's login page in a window inside Oliver, including two-factor login. Oliver never reads or stores the password. It keeps the resulting session in the Ubuntu keyring, never in a plain file or log. Pasting a session token is a fallback. |
+| D1 | Must | Connect with a bot token pasted into the app, with short steps for getting one. Keep it in the Ubuntu keyring, never in a plain file or log. |
 | D2 | Must | Reply to one-to-one DMs. |
-| D3 | Must | In servers and group DMs, reply only when the account is mentioned directly or someone replies to one of its messages with the ping on. Ignore `@everyone`, `@here` and role mentions. |
+| D3 | Must | In servers, including threads, reply only when the bot is mentioned directly or someone replies to one of its messages with the ping on. Ignore `@everyone`, `@here` and other roles. |
 | D4 | Must | Offer three access levels: *Anyone*, *Chosen servers and people*, and *Chosen people only*. A block list applies at every level. People who are not allowed are ignored silently. |
 | D5 | Must | Ignore its own messages, bots and system messages. |
 | D6 | Must | Send server replies as Discord replies, so it is clear who is being answered. |
@@ -131,13 +134,13 @@ Oliver remembers what someone said in a DM when that person mentions it in a ser
 | D8 | Must | Never ping `@everyone`, `@here` or roles, whatever the model writes. |
 | D9 | Must | Respect Discord's rate limits and reconnect after network drops. |
 | D10 | Must | Ignore messages that arrived while Oliver was offline. |
-| D11 | Must | If the owner types in a conversation from this account, pause Oliver there for a set time (default 10 minutes). |
+| D11 | Should | Let the owner pause and resume Oliver for one conversation from the Home page. |
 | D12 | Should | Show the typing indicator while a reply is being written. |
 | D13 | Should | Combine messages sent in quick succession into one reply (default wait: 3 seconds). |
 | D14 | Must | Limit each person to a set number of replies per minute (default 6), so nobody can take over the model. Extra messages are ignored. |
 | D15 | Must | Block or unblock a person from the conversation list or the Access page. |
-| D16 | Must | Answer DMs that Discord files as message requests when access is set to *Anyone*. **[O3]** |
-| D17 | Must | Never accept friend requests, join servers or open links. The owner does those in Discord. |
+| D16 | Should | If someone mentions the bot's role instead of the bot, answer with a short fixed hint. Discord does not share the text of such messages. |
+| D17 | Must | Provide an **Add to a server** button that opens Discord's own page and asks only for permission to view channels, send messages and read message history. |
 
 ### 6.3 Conversations and context
 
@@ -183,7 +186,6 @@ Changes save automatically. Settings that need a model reload are labelled, and 
 | Replies | Top-p, top-k, min-p, presence penalty (advanced) | 0.8, 20, 0, 1.5 | No |
 | Conversation | Clear after inactivity | 60 minutes | No |
 | Conversation | Wait for follow-up messages | 3 seconds | No |
-| Conversation | Pause when the owner types | 10 minutes | No |
 | Access | Who may talk to Oliver | Chosen people during testing, then anyone | No |
 | Access | Blocked people | None | No |
 | Access | Replies per person per minute | 6 | No |
@@ -236,7 +238,7 @@ Design rules:
 | Area | Requirement |
 |---|---|
 | Privacy | Conversations go only to Discord and the local model. No telemetry. |
-| Security | The Discord session is a full-access credential: keyring only, masked in the interface, removed from logs. Message text is treated as text and never executed. |
+| Security | The bot token controls the bot: keyring only, masked in the interface, removed from logs. Message text is treated as text and never executed. |
 | Responsiveness | The window stays responsive while the model loads and writes. |
 | Reliability | Runs for 7 days without a restart, and recovers from network drops and model crashes. |
 | Installation | One `.deb` file that installs by double-clicking and adds an app launcher icon. |
@@ -246,11 +248,11 @@ Design rules:
 
 | Part | Recommendation | Reason |
 |---|---|---|
-| Language | Python 3 | One language for the whole app, and the most suitable Discord library is in Python |
-| Interface | PySide6 (Qt) | Native window, tray support, light and dark themes. Its web view is used only for the Discord login window |
-| Discord | `discord.py-self` | Works with personal accounts and closely follows the standard `discord.py`, which eases a later move to a bot account |
+| Language | Python 3 | One language for the whole app, with a mature Discord library |
+| Interface | PySide6 (Qt) | Native window, tray support, light and dark themes, no browser engine needed |
+| Discord | `discord.py` | The established Python library for official bots, actively maintained |
 | Model | `llama-server` run by the app | Provides health checks, chat formatting and streaming over a local HTTP API |
-| Settings | A local file, with the Discord session in the keyring | Simple, and keeps the credential separate |
+| Settings | A local file, with the bot token in the keyring | Simple, and keeps the token separate |
 
 ```text
  Discord ◄──► Discord module ──► Conversation manager ──► Model module ──► llama-server
@@ -258,9 +260,7 @@ Design rules:
                                         └────── Interface ─────┘
 ```
 
-**Discord app:** Oliver connects to Discord directly and does not need the installed Discord app. That app can stay open on the same account to watch conversations or step in.
-
-**Alternative considered:** controlling the Discord app with simulated clicks and typing. It breaks when Discord's layout changes, takes over the desktop, and is still account automation, so it does not remove the risk in 3.1.
+**Discord app:** Oliver connects to Discord directly and does not need the installed Discord app.
 
 **Model fit:** the installed Q4_K_M file is 5.3 GB. It should fit on an 8 GB graphics card with room for conversation. With 6 GB or less it may not fit fully and would run partly on the processor, which is slower. **[O1]**
 
@@ -271,13 +271,13 @@ Design rules:
 | | Windows PC | Ubuntu PC |
 |---|---|---|
 | Purpose | Writing code and running automated tests | Running Oliver |
-| Discord | The owner's personal account, which Oliver never uses | Oliver's own account |
+| Discord | The owner's personal account, which Oliver never uses | The Oliver bot |
 | Model and llama.cpp | Not used. Tests use a stand-in | Installed here |
 
-- Oliver's account is never logged in on the Windows PC, and nothing in this project reads the Discord app, browser sessions or saved logins there.
+- Oliver never connects from the Windows PC, and nothing in this project reads the Discord app, browser sessions or saved logins there.
 - Automated tests never contact Discord. They use stand-ins for Discord and the model.
 - Nothing about the Windows PC (paths, graphics card, installed programs) is assumed to be true of the Ubuntu PC. Oliver detects these when it runs, or the owner picks them.
-- The connection test, model, keyring, tray, login window and `.deb` package can only be confirmed on the Ubuntu PC. Until then they count as untested.
+- The connection test, model, keyring, tray and `.deb` package can only be confirmed on the Ubuntu PC. Until then they count as untested.
 - The `.deb` is built on Linux, not on Windows (see 9.2).
 
 ### 9.2 Getting new versions to the Ubuntu PC
@@ -287,20 +287,20 @@ Design rules:
 3. The `.deb` appears on the repository's Releases page with a version number and a short list of changes.
 4. On the Ubuntu PC, the owner signs in to GitHub in the browser, downloads the file and double-clicks it to install.
 
-- Installing a new version keeps the settings, personality and Discord login.
-- The repository never contains the Discord session, the owner's personality prompt, conversations, logs or the model file.
+- Installing a new version keeps the settings, personality and bot token.
+- The repository never contains the bot token, the owner's personality prompt, conversations, logs or the model file.
 - Oliver does not update itself in version 1. The owner chooses when to install.
 - The connection test is delivered the same way, so the route is proven before the real app depends on it.
 
 ## 10. Milestones
 
 1. **Model control:** choose, start, stop and monitor the model, with a working test chat. Check speed, memory use and Bokmål quality on the Ubuntu PC.
-2. **Discord:** log in, reply to DMs and mentions, enforce access, blocking and limits.
-3. **Conversations:** one memory per person, inactivity clearing, trimming, owner pause.
+2. **Discord:** connect the bot, reply to DMs and mentions, enforce access, blocking and limits.
+3. **Conversations:** one memory per person, inactivity clearing, trimming, pausing.
 4. **Finish:** full interface, tray, setup flow, error messages.
 5. **Package:** `.deb` file and a 7-day run on the Ubuntu PC.
 
-The riskiest assumption is that the account connects reliably, so a minimal connection test comes before milestone 1. It also checks login through the in-app window and how message requests behave.
+A small connection test comes before milestone 1. It checks the bot token, the keyring, DMs, mentions and the route from GitHub to the Ubuntu PC.
 
 ## 11. Version 1 is done when
 
@@ -316,7 +316,7 @@ The riskiest assumption is that the account connects reliably, so a minimal conn
 - [ ] With the timeout set to 1 minute, Oliver has forgotten the conversation after a minute of silence.
 - [ ] Killing the model process leads to automatic recovery.
 - [ ] Quitting Oliver leaves no model process behind.
-- [ ] The Discord session does not appear in any settings file or log.
+- [ ] The bot token does not appear in any settings file or log.
 
 ## 12. Still to confirm
 
@@ -326,12 +326,14 @@ The original questions are settled, apart from the PC details in O1 and O2.
 |---|---|---|
 | O1 | The exact graphics card and its memory | 8 GB |
 | O2 | The Ubuntu version number, and how llama.cpp was installed (this decides where Oliver looks for it) | A current Ubuntu release and a December 2026 llama.cpp build that includes `llama-server` |
-| O3 | Whether Oliver can answer message requests from strangers without the owner accepting them first | Yes, to be checked in the connection test. If not, the owner accepts them in Discord. |
+| O3 | Whether to choose Python with Qt or Tauri now that an official bot is used. The main argument for Python was its library for personal accounts | Python with Qt |
+| O4 | Whether the owner wants to read Oliver's conversations inside the app, since the bot's DMs cannot be seen in Discord | No. Only who is talking and when. Reading them would mean telling chatters |
 
 ## 13. References
 
-- [Discord: Automated user accounts (self-bots)](https://support.discord.com/hc/articles/115002192352)
-- [discord.py-self](https://github.com/dolfies/discord.py-self)
+- [Discord: Gateway and message content](https://docs.discord.com/developers/events/gateway)
+- [Discord Developer Portal](https://discord.com/developers/applications)
+- [discord.py](https://github.com/Rapptz/discord.py)
 - [llama-server documentation](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
 - [Model page: Qwen3.5-9B-Uncensored-HauhauCS-Aggressive](https://huggingface.co/HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive)
 - [Base model: Qwen3.5-9B](https://huggingface.co/Qwen/Qwen3.5-9B)

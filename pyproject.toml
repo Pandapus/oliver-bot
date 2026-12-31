@@ -1,12 +1,12 @@
 [project]
 name = "oliver"
-version = "0.1.0"
+version = "0.2.0"
 description = "Connects a local language model to a Discord account"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "discord.py-self==2.1.0",
+    "discord.py>=2.7.1,<3",
     "keyring>=25",
-    "PySide6>=6.8",
+    "PySide6-Essentials>=6.8",
 ]
 
 [dependency-groups]

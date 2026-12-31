@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Oliver connection test
-Comment=Check that Oliver's Discord account can connect and reply
+Comment=Check that Oliver's Discord bot can connect and reply
 Exec=/opt/oliver-connection-test/oliver-connection-test
 Icon=oliver-connection-test
 Terminal=false

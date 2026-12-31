@@ -23,9 +23,7 @@ jobs:
         run: sudo apt-get update -q && xargs -a packaging/depends.txt sudo apt-get install -yq --no-install-recommends
       - name: Run tests
         env:
-          # Only the installed package has the AppArmor profile the sandbox needs.
-          # The package job below checks the web engine with its sandbox on.
-          QTWEBENGINE_DISABLE_SANDBOX: "1"
+          QT_QPA_PLATFORM: offscreen
         run: uv run --frozen pytest
 
   package:
@@ -40,14 +38,13 @@ jobs:
       - name: Check for missing system libraries
         run: |
           qt=$(find /opt/oliver-connection-test -type d -path '*PySide6/Qt')
-          missing=$(ldd "$qt"/lib/libQt6WebEngineCore.so.6 "$qt"/libexec/QtWebEngineProcess \
-            "$qt"/plugins/platforms/libqxcb.so "$qt"/plugins/platforms/libqwayland*.so | grep 'not found' || true)
+          missing=$(ldd "$qt"/plugins/platforms/libqxcb.so "$qt"/plugins/platforms/libqwayland*.so \
+            "$qt"/plugins/iconengines/libqsvgicon.so | grep 'not found' || true)
           if [ -n "$missing" ]; then echo "$missing"; exit 1; fi
       - name: Start the installed app
         run: |
           desktop-file-validate /usr/share/applications/oliver-connection-test.desktop
-          sysctl kernel.apparmor_restrict_unprivileged_userns
-          xvfb-run -a timeout 90 /opt/oliver-connection-test/oliver-connection-test --self-check
+          xvfb-run -a timeout 60 /opt/oliver-connection-test/oliver-connection-test --self-check
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer

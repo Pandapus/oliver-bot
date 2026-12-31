@@ -7,6 +7,7 @@ import pytest
 
 from oliver.discord_link import (
     FIXED_REPLY,
+    PERMISSIONS,
     DiscordLink,
     Kind,
     State,
@@ -16,22 +17,15 @@ from oliver.discord_link import (
 )
 
 ME, ALEX, SAM = 1, 2, 3
-TOKEN = "x" * 60
+TOKEN = ".".join(("x" * 24, "y" * 6, "z" * 38))
 
 
 class FakeChannel:
-    def __init__(self, type_, request=False, accepted=False, error=None):
+    def __init__(self, type_, error=None):
         self.type = type_
         self.name = "general"
         self.sent = []
         self.error = error
-        self._request, self._accepted = request, accepted
-
-    def is_message_request(self):
-        return self._request
-
-    def is_accepted(self):
-        return self._accepted
 
     @asynccontextmanager
     async def typing(self):
@@ -43,13 +37,17 @@ class FakeChannel:
         self.sent.append(text)
 
 
-def make_message(author=ALEX, channel=None, mentions=(), bot=False, webhook=None, type_=None):
+def make_message(author=ALEX, channel=None, mentions=(), role_of=None, bot=False, webhook=None, type_=None):
     channel = channel or FakeChannel(discord.ChannelType.private)
     message = SimpleNamespace(
         author=SimpleNamespace(id=author, bot=bot, display_name=f"person {author}"),
         channel=channel,
         content="a private sentence",
         mentions=[SimpleNamespace(id=person) for person in mentions],
+        role_mentions=[
+            SimpleNamespace(tags=None),
+            SimpleNamespace(tags=SimpleNamespace(bot_id=role_of)),
+        ],
         type=type_ or discord.MessageType.default,
         webhook_id=webhook,
         replies=[],
@@ -71,13 +69,12 @@ def http_error(cls, status):
     ("message", "expected"),
     [
         (make_message(), Kind.DM),
-        (make_message(channel=FakeChannel(discord.ChannelType.private, request=True)), Kind.MESSAGE_REQUEST),
-        (make_message(channel=FakeChannel(discord.ChannelType.private, request=True, accepted=True)), Kind.DM),
         (make_message(channel=FakeChannel(discord.ChannelType.text), mentions=[ME]), Kind.MENTION),
-        (make_message(channel=FakeChannel(discord.ChannelType.group), mentions=[ME]), Kind.MENTION),
+        (make_message(channel=FakeChannel(discord.ChannelType.public_thread), mentions=[ME]), Kind.MENTION),
+        (make_message(channel=FakeChannel(discord.ChannelType.text), role_of=ME), Kind.ROLE_MENTION),
+        (make_message(channel=FakeChannel(discord.ChannelType.text), role_of=SAM), None),
         (make_message(channel=FakeChannel(discord.ChannelType.text)), None),
         (make_message(channel=FakeChannel(discord.ChannelType.text), mentions=[SAM]), None),
-        (make_message(channel=FakeChannel(discord.ChannelType.group)), None),
         (make_message(author=ME), None),
         (make_message(bot=True), None),
         (make_message(webhook=99), None),
@@ -90,7 +87,7 @@ def test_classify(message, expected):
 
 def test_clean_token():
     assert clean_token(f'  "{TOKEN}"\n') == TOKEN
-    for bad in ("", "undefined", "Bot " + TOKEN, "short", TOKEN + "\nx"):
+    for bad in ("", "undefined", "Bot " + TOKEN, "x" * 70, TOKEN + "\nx"):
         assert clean_token(bad) is None
 
 
@@ -126,6 +123,17 @@ def test_mentions_are_answered_as_discord_replies(app):
     assert message.channel.sent == []
 
 
+def test_role_mentions_are_reported_but_not_answered(app):
+    link = DiscordLink(typing_seconds=0)
+    seen = []
+    link.incoming.connect(seen.append)
+    link.set_reply_to({ALEX})
+    message = make_message(channel=FakeChannel(discord.ChannelType.text), role_of=ME)
+    handle(link, message)
+    assert seen[0].kind is Kind.ROLE_MENTION
+    assert message.replies == message.channel.sent == []
+
+
 def test_quick_messages_get_one_reply(app):
     link = DiscordLink(typing_seconds=0)
     link.set_reply_to({ALEX})
@@ -140,12 +148,12 @@ def test_refused_reply_is_reported_without_discords_text(app):
     link.reply_finished.connect(replies.append)
     link.set_reply_to({ALEX})
     channel = FakeChannel(
-        discord.ChannelType.private, request=True, error=http_error(discord.Forbidden, 403)
+        discord.ChannelType.private, error=http_error(discord.Forbidden, 403)
     )
     handle(link, make_message(channel=channel))
     assert not replies[0].sent
-    assert replies[0].kind is Kind.MESSAGE_REQUEST
-    assert "403" in replies[0].detail and "secret" not in replies[0].detail
+    assert replies[0].kind is Kind.DM
+    assert "50007" in replies[0].detail and "secret" not in replies[0].detail
 
 
 class FakeClient:
@@ -198,8 +206,8 @@ def test_can_connect_again_the_moment_it_stops(app, wait_for):
     ("error", "expected"),
     [
         (discord.LoginFailure("Improper token"), "rejected"),
-        (discord.ConnectionClosed(4004, "Authentication failed"), "rejected"),
-        (discord.ConnectionClosed(4013, "other"), "error"),
+        (discord.ConnectionClosed(SimpleNamespace(), shard_id=None, code=4004), "rejected"),
+        (discord.ConnectionClosed(SimpleNamespace(), shard_id=None, code=4013), "error"),
         (OSError("no network"), "error"),
         (RuntimeError(TOKEN), "error"),
     ],
@@ -220,13 +228,19 @@ def test_problems_stop_once_and_never_show_the_token(app, wait_for, error, expec
 
 
 def test_real_client_is_safe_by_default(app):
-    """Create the real client, without connecting, and check what it may ping."""
+    """Create the real client, without connecting, and check what it may see and ping."""
 
     async def run():
         client = _Client(DiscordLink())
-        allowed = client.allowed_mentions
         await client.close()
-        return allowed
+        return client.intents, client.allowed_mentions
 
-    allowed = asyncio.run(run())
+    intents, allowed = asyncio.run(run())
+    needed = {"guilds", "guild_messages", "dm_messages"}
+    assert {name for name, on in intents if on} - {"messages"} == needed
     assert (allowed.everyone, allowed.roles, allowed.users) == (False, False, False)
+
+
+def test_invite_asks_for_nothing_beyond_chatting():
+    view, send, read_history, send_in_threads = 1 << 10, 1 << 11, 1 << 16, 1 << 38
+    assert PERMISSIONS.value == view | send | read_history | send_in_threads
